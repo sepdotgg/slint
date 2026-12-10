@@ -186,6 +186,14 @@ export struct Selection {
     is-wrappable: bool,
 }
 
+export struct DropImage {
+    image: image,
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+}
+
 export struct SelectionStackFrame {
     width: percent,
     height: percent,
@@ -356,6 +364,7 @@ export global Api {
     // Borders around things
     pure callback highlight-positions(source-uri: string, offset: int) -> [SelectionRectangle];
     in-out property <Selection> selection;
+    in-out property <DropImage> drop-image;
     // The actual preview
     in-out property <component-factory> preview-area;
 
