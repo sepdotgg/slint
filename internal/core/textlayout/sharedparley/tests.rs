@@ -3,15 +3,19 @@
 
 // cSpell: ignore bidi
 
-use super::shaping::paragraph_ranges;
+use super::shaping::{ShapedParagraphs, paragraph_ranges};
 use super::*;
 
 fn paragraphs(text: &str) -> Vec<&str> {
     paragraph_ranges(text).map(|r| &text[r]).collect()
 }
 
-fn layout_text_with_options(text: &str, options: LayoutOptions) -> Layout {
-    layout_text_with_builder(text, super::shaping::plain_builder_for_tests(), options)
+fn with_layout_options<R>(
+    text: &str,
+    options: LayoutOptions,
+    f: impl FnOnce(&Layout<'_>) -> R,
+) -> R {
+    with_layout_builder(text, super::shaping::plain_builder_for_tests(), options, f)
 }
 
 // Don't load system fonts: that goes through fontconfig FFI, which Miri
@@ -33,35 +37,40 @@ pub(super) fn test_font_context() -> FontContext {
     FontContext::new(font_ctx)
 }
 
-fn layout_text_with_builder(
+fn with_layout_builder<R>(
     text: &str,
     builder: super::shaping::LayoutWithoutLineBreaksBuilder,
     options: LayoutOptions,
-) -> Layout {
-    layout_text_in_context(&mut test_font_context(), text, &builder, options)
+    f: impl FnOnce(&Layout<'_>) -> R,
+) -> R {
+    let font_ctx = RefCell::new(test_font_context());
+    with_layout_in_context(&font_ctx, text, builder, options, f)
 }
 
-fn layout_text_in_context(
-    font_ctx: &mut FontContext,
+fn with_layout_in_context<R>(
+    font_ctx: &RefCell<FontContext>,
     text: &str,
-    builder: &super::shaping::LayoutWithoutLineBreaksBuilder,
+    builder: super::shaping::LayoutWithoutLineBreaksBuilder,
     options: LayoutOptions,
-) -> Layout {
+    f: impl FnOnce(&Layout<'_>) -> R,
+) -> R {
     let paragraphs = create_text_paragraphs(
-        builder,
-        font_ctx,
+        &builder,
+        &mut font_ctx.borrow_mut(),
         PlainOrStyledText::Plain(text.into()),
         Color::default(),
     );
-    layout(builder, font_ctx, paragraphs, ScaleFactor::new(1.0), options, None)
+    let mut shaped = ShapedParagraphs { builder, paragraphs, line_breaking: None };
+    let (layout, _) = shaped.layout(font_ctx, options);
+    f(&layout)
 }
 
-fn layout_text(text: &str) -> Layout {
-    layout_text_with_options(text, LayoutOptions::default())
+fn with_layout<R>(text: &str, f: impl FnOnce(&Layout<'_>) -> R) -> R {
+    with_layout_options(text, LayoutOptions::default(), f)
 }
 
 fn visual_line_count(text: &str) -> usize {
-    layout_text(text).paragraphs.iter().map(|p| p.layout.lines().len()).sum()
+    with_layout(text, |layout| layout.paragraphs.iter().map(|p| p.layout.lines().len()).sum())
 }
 
 #[test]
@@ -89,34 +98,35 @@ fn bidi_selection_spans_are_ascending_in_x() {
     // break: a logically contiguous selection reaching into an RTL run maps to several
     // disjoint visual rects, and the second one can be the *leftmost* on screen.
     let text = "abc\u{5d0}\u{5d1}\u{5d2}def";
-    let layout = layout_text(text);
-    let mut saw_line_with_several_spans = false;
-    for start in [0, 2, 3, 4] {
-        for end in [4, 6, 8, text.len()] {
-            if start >= end {
-                continue;
-            }
-            let spans = layout.selection_geometry(
-                start..end,
-                &(PhysicalLength::new(f32::NEG_INFINITY)..PhysicalLength::new(f32::INFINITY)),
-                f32::round,
-            );
-            saw_line_with_several_spans |= spans.0.len() > 1;
-            for [left, right] in spans.0.array_windows() {
-                if (left.paragraph, left.line) != (right.paragraph, right.line) {
+    with_layout(text, |layout| {
+        let mut saw_line_with_several_spans = false;
+        for start in [0, 2, 3, 4] {
+            for end in [4, 6, 8, text.len()] {
+                if start >= end {
                     continue;
                 }
-                assert!(
-                    left.x().start <= right.x().start,
-                    "spans of {start}..{end} are out of order: {:?} before {:?}",
-                    left.x(),
-                    right.x()
+                let spans = layout.selection_geometry(
+                    start..end,
+                    &(PhysicalLength::new(f32::NEG_INFINITY)..PhysicalLength::new(f32::INFINITY)),
+                    f32::round,
                 );
+                saw_line_with_several_spans |= spans.0.len() > 1;
+                for [left, right] in spans.0.array_windows() {
+                    if (left.paragraph, left.line) != (right.paragraph, right.line) {
+                        continue;
+                    }
+                    assert!(
+                        left.x().start <= right.x().start,
+                        "spans of {start}..{end} are out of order: {:?} before {:?}",
+                        left.x(),
+                        right.x()
+                    );
+                }
             }
         }
-    }
-    // Otherwise the ranges above stopped producing a split line and this proves nothing.
-    assert!(saw_line_with_several_spans, "expected a bidi selection to split into spans");
+        // Otherwise the ranges above stopped producing a split line and this proves nothing.
+        assert!(saw_line_with_several_spans, "expected a bidi selection to split into spans");
+    });
 }
 
 #[test]
@@ -131,13 +141,14 @@ fn test_text_line_height_matches_shaped_single_line() {
             None,
             ScaleFactor::new(1.0),
         );
-        let shaped = layout_text_with_builder("Hello world", builder, LayoutOptions::default());
+        let shaped_height =
+            with_layout_builder("Hello world", builder, LayoutOptions::default(), |l| l.height());
         let fast =
             text_line_height(&mut test_font_context(), &font_request, line_height_factor).unwrap();
         assert!(
-            (shaped.height.get() - fast.get()).abs() < 0.01,
+            (shaped_height.get() - fast.get()).abs() < 0.01,
             "shaped {} != estimated {} (size {pixel_size}, factor {line_height_factor:?})",
-            shaped.height.get(),
+            shaped_height.get(),
             fast.get(),
         );
     }
@@ -153,17 +164,18 @@ fn test_crlf_line_count() {
 fn test_cursor_between_cr_and_lf() {
     // The cursor can land between the '\r' and the '\n' (e.g. moving left from the start of
     // the next line); it draws at the end of the preceding paragraph, like on the '\r'.
-    let layout = layout_text("hello\r\nworld");
-    let cursor_width = PhysicalLength::new(1.0);
-    let downstream = crate::items::TextCursorAffinity::NextCharacter;
-    assert_eq!(
-        layout.cursor_rect_for_byte_offset(6, downstream, cursor_width),
-        layout.cursor_rect_for_byte_offset(5, downstream, cursor_width)
-    );
-    assert_ne!(
-        layout.cursor_rect_for_byte_offset(6, downstream, cursor_width),
-        layout.cursor_rect_for_byte_offset(0, downstream, cursor_width)
-    );
+    with_layout("hello\r\nworld", |layout| {
+        let cursor_width = PhysicalLength::new(1.0);
+        let downstream = crate::items::TextCursorAffinity::NextCharacter;
+        assert_eq!(
+            layout.cursor_rect_for_byte_offset(6, downstream, cursor_width),
+            layout.cursor_rect_for_byte_offset(5, downstream, cursor_width)
+        );
+        assert_ne!(
+            layout.cursor_rect_for_byte_offset(6, downstream, cursor_width),
+            layout.cursor_rect_for_byte_offset(0, downstream, cursor_width)
+        );
+    });
 }
 
 #[test]
@@ -172,36 +184,39 @@ fn test_cursor_affinity_at_soft_line_break() {
 
     // Wraps before "wrapping", whose offset is both the end of line 1 and the start of line 2.
     let text = "When the amount of lines - due to wrapping and number of paragraphs";
-    let layout = layout_text_with_builder(
+    with_layout_builder(
         text,
         super::shaping::wrap_builder_for_tests(),
         LayoutOptions { max_width: Some(LogicalLength::new(200.)), ..Default::default() },
-    );
-    let break_offset = text.find("wrapping").unwrap();
-    let line_of = |y: f32| {
-        (y / layout.paragraphs[0].layout.lines().next().unwrap().metrics().line_height) as i32
-    };
+        |layout| {
+            let break_offset = text.find("wrapping").unwrap();
+            let line_of = |y: f32| {
+                (y / layout.paragraphs[0].layout.lines().next().unwrap().metrics().line_height)
+                    as i32
+            };
 
-    // Hit-testing past the end of line 1 reports the break offset, upstream.
-    let (offset, affinity) = layout.byte_offset_from_point(PhysicalPoint::new(1000., 1.));
-    assert_eq!(offset, break_offset);
-    assert_eq!(affinity, TextCursorAffinity::PreviousCharacter);
+            // Hit-testing past the end of line 1 reports the break offset, upstream.
+            let (offset, affinity) = layout.byte_offset_from_point(PhysicalPoint::new(1000., 1.));
+            assert_eq!(offset, break_offset);
+            assert_eq!(affinity, TextCursorAffinity::PreviousCharacter);
 
-    // The two affinities of that offset resolve to its two visual positions.
-    let cursor_width = PhysicalLength::new(1.0);
-    let upstream = layout.cursor_rect_for_byte_offset(
-        break_offset,
-        TextCursorAffinity::PreviousCharacter,
-        cursor_width,
+            // The two affinities of that offset resolve to its two visual positions.
+            let cursor_width = PhysicalLength::new(1.0);
+            let upstream = layout.cursor_rect_for_byte_offset(
+                break_offset,
+                TextCursorAffinity::PreviousCharacter,
+                cursor_width,
+            );
+            let downstream = layout.cursor_rect_for_byte_offset(
+                break_offset,
+                TextCursorAffinity::NextCharacter,
+                cursor_width,
+            );
+            assert_eq!(line_of(upstream.origin.y), 0);
+            assert_eq!(line_of(downstream.origin.y), 1);
+            assert!(upstream.origin.x > downstream.origin.x);
+        },
     );
-    let downstream = layout.cursor_rect_for_byte_offset(
-        break_offset,
-        TextCursorAffinity::NextCharacter,
-        cursor_width,
-    );
-    assert_eq!(line_of(upstream.origin.y), 0);
-    assert_eq!(line_of(downstream.origin.y), 1);
-    assert!(upstream.origin.x > downstream.origin.x);
 }
 
 #[test]
@@ -223,43 +238,48 @@ fn test_paragraph_ranges_crlf() {
     assert_eq!(paragraphs("hello\rworld"), ["hello\rworld"]);
 }
 
-fn layout_with_max_lines(text: &str, max_lines: usize) -> Layout {
-    layout_text_with_options(
+fn with_layout_max_lines<R>(text: &str, max_lines: usize, f: impl FnOnce(&Layout<'_>) -> R) -> R {
+    with_layout_options(
         text,
         LayoutOptions { max_lines: Some(max_lines), ..LayoutOptions::default() },
+        f,
     )
 }
 
 #[test]
 fn test_max_lines_cut_across_paragraphs() {
     // Three paragraphs with one line each; the limit lands on the paragraph boundary.
-    let layout = layout_with_max_lines("a\nb\nc", 2);
-    assert_eq!(layout.line_limit_cut, Some((1, 0)));
-    assert_eq!(layout.visible_paragraphs().len(), 2);
+    with_layout_max_lines("a\nb\nc", 2, |layout| {
+        assert_eq!(layout.line_limit_cut(), Some((1, 0)));
+        assert_eq!(layout.visible_paragraphs().len(), 2);
+    });
 
     // Empty paragraphs still synthesize a line that counts towards the limit.
-    let layout = layout_with_max_lines("a\n\nb", 2);
-    assert_eq!(layout.line_limit_cut, Some((1, 0)));
+    with_layout_max_lines("a\n\nb", 2, |layout| {
+        assert_eq!(layout.line_limit_cut(), Some((1, 0)));
+    });
 }
 
 #[test]
 fn test_max_lines_cut_within_paragraph() {
     // A lone CR breaks lines within a single paragraph, so the limit lands mid-paragraph.
-    let layout = layout_with_max_lines("a\rb\rc", 2);
-    assert_eq!(layout.line_limit_cut, Some((0, 1)));
-    assert_eq!(layout.visible_paragraphs().len(), 1);
+    with_layout_max_lines("a\rb\rc", 2, |layout| {
+        assert_eq!(layout.line_limit_cut(), Some((0, 1)));
+        assert_eq!(layout.visible_paragraphs().len(), 1);
+    });
 }
 
 #[test]
 fn test_max_lines_no_cut_when_all_lines_fit() {
     // The limit only cuts when lines are actually dropped, and layout results (notably the
     // height) are unchanged when it doesn't.
-    let unlimited = layout_text("a\nb\nc");
+    let unlimited_height = with_layout("a\nb\nc", |l| l.height());
     for max_lines in [3, 4] {
-        let layout = layout_with_max_lines("a\nb\nc", max_lines);
-        assert_eq!(layout.line_limit_cut, None);
-        assert_eq!(layout.visible_paragraphs().len(), 3);
-        assert_eq!(layout.height, unlimited.height);
+        with_layout_max_lines("a\nb\nc", max_lines, |layout| {
+            assert_eq!(layout.line_limit_cut(), None);
+            assert_eq!(layout.visible_paragraphs().len(), 3);
+            assert_eq!(layout.height(), unlimited_height);
+        });
     }
 }
 
@@ -268,55 +288,62 @@ fn test_max_lines_caps_preferred_width() {
     // The cut lands mid-paragraph (a lone CR breaks lines within one paragraph); the
     // dropped, longer line must not count towards the preferred width, so the layout is
     // exactly as wide as the kept line alone.
-    let limited = layout_with_max_lines("ab\rlonger", 1);
-    assert_eq!(limited.line_limit_cut, Some((0, 0)));
-    assert!(limited.max_width < layout_text("ab\rlonger").max_width);
-    assert_eq!(limited.max_width, layout_text("ab").max_width);
+    let full_width = with_layout("ab\rlonger", |l| l.max_width());
+    let ab_width = with_layout("ab", |l| l.max_width());
+    with_layout_max_lines("ab\rlonger", 1, |limited| {
+        assert_eq!(limited.line_limit_cut(), Some((0, 0)));
+        assert!(limited.max_width() < full_width);
+        assert_eq!(limited.max_width(), ab_width);
+    });
 
     // The per-line width formula used for the cut paragraph mirrors parley's `full_width`;
     // pin the equivalence so a change in parley's formula doesn't silently diverge.
-    let unlimited = layout_text("ab\rlonger");
-    let per_line_max = unlimited.paragraphs[0]
-        .layout
-        .lines()
-        .map(|line| {
-            let metrics = line.metrics();
-            metrics.inline_min_coord + metrics.advance
-        })
-        .fold(0.0f32, f32::max);
-    assert_eq!(per_line_max, unlimited.paragraphs[0].layout.full_width());
+    with_layout("ab\rlonger", |unlimited| {
+        let per_line_max = unlimited.paragraphs[0]
+            .layout
+            .lines()
+            .map(|line| {
+                let metrics = line.metrics();
+                metrics.inline_min_coord + metrics.advance
+            })
+            .fold(0.0f32, f32::max);
+        assert_eq!(per_line_max, unlimited.paragraphs[0].layout.full_width());
+    });
 }
 
 #[test]
 fn test_max_lines_below_line_limit() {
-    let limited = layout_with_max_lines("a\nb\nc", 2);
-    // Within the visible text: hit-testing stays active.
-    assert!(!limited.below_line_limit(PhysicalLength::zero()));
-    assert!(!limited.below_line_limit(limited.height - PhysicalLength::new(1.0)));
-    // At and below the bottom of the last kept line: dropped-line territory.
-    assert!(limited.below_line_limit(limited.height));
-    assert!(limited.below_line_limit(limited.height + PhysicalLength::new(100.0)));
+    with_layout_max_lines("a\nb\nc", 2, |limited| {
+        // Within the visible text: hit-testing stays active.
+        assert!(!limited.below_line_limit(PhysicalLength::zero()));
+        assert!(!limited.below_line_limit(limited.height() - PhysicalLength::new(1.0)));
+        // At and below the bottom of the last kept line: dropped-line territory.
+        assert!(limited.below_line_limit(limited.height()));
+        assert!(limited.below_line_limit(limited.height() + PhysicalLength::new(100.0)));
+
+        // paragraph_by_y honors the guard, so no hit-testing consumer sees dropped lines.
+        assert!(limited.paragraph_by_y(limited.height()).is_none());
+        assert!(limited.paragraph_by_y(PhysicalLength::zero()).is_some());
+    });
 
     // Without an active cut nothing is below the limit, no matter the y.
-    let unlimited = layout_text("a\nb\nc");
-    assert!(!unlimited.below_line_limit(unlimited.height + PhysicalLength::new(100.0)));
-
-    // paragraph_by_y honors the guard, so no hit-testing consumer sees dropped lines.
-    assert!(limited.paragraph_by_y(limited.height).is_none());
-    assert!(limited.paragraph_by_y(PhysicalLength::zero()).is_some());
+    with_layout("a\nb\nc", |unlimited| {
+        assert!(!unlimited.below_line_limit(unlimited.height() + PhysicalLength::new(100.0)));
+    });
 }
 
 #[test]
 fn test_max_lines_caps_height() {
-    let unlimited = layout_text("a\nb\nc");
-    let limited = layout_with_max_lines("a\nb\nc", 1);
-    assert!(limited.height < unlimited.height);
-    assert!(limited.height > PhysicalLength::zero());
-    // The capped height matches the bottom of the last kept line.
-    let first_line_bottom = PhysicalLength::new(
-        limited.paragraphs[0].layout.lines().next().unwrap().metrics().block_max_coord,
-    );
-    assert_eq!(limited.height, first_line_bottom);
+    let unlimited_height = with_layout("a\nb\nc", |l| l.height());
+    with_layout_max_lines("a\nb\nc", 1, |limited| {
+        assert!(limited.height() < unlimited_height);
+        assert!(limited.height() > PhysicalLength::zero());
+        // The capped height matches the bottom of the last kept line.
+        let first_line_bottom = PhysicalLength::new(
+            limited.paragraphs[0].layout.lines().next().unwrap().metrics().block_max_coord,
+        );
+        assert_eq!(limited.height(), first_line_bottom);
+    });
 }
 
 type XRange = (f32, f32);
@@ -324,39 +351,41 @@ type XRange = (f32, f32);
 /// Lays out `text` on one line, elided to `width`, and returns the kept glyph x ranges and
 /// the ellipsis x range of each run on that line.
 fn elided_line(
-    font_ctx: &mut FontContext,
+    font_ctx: &RefCell<FontContext>,
     text: &str,
     width: f32,
     force_elision: bool,
 ) -> Vec<(Vec<XRange>, Option<XRange>)> {
-    let layout = layout_text_in_context(
+    with_layout_in_context(
         font_ctx,
         text,
-        &super::shaping::plain_builder_for_tests(),
+        super::shaping::plain_builder_for_tests(),
         LayoutOptions {
             max_width: Some(LogicalLength::new(width)),
             text_overflow: TextOverflow::Elide,
             ..Default::default()
         },
-    );
-    let paragraph = &layout.paragraphs[0];
-    let line = paragraph.layout.lines().next().unwrap();
-    let elision = layout.line_elision(&line, paragraph.layout.is_rtl(), force_elision);
-    let x_range = |glyph: parley::layout::Glyph| (glyph.x, glyph.x + glyph.advance);
-    line.items()
-        .filter_map(|item| match item {
-            parley::PositionedLayoutItem::GlyphRun(run) => Some(run),
-            _ => None,
-        })
-        .enumerate()
-        .map(|(index, run)| match &elision {
-            Some(elision) => (
-                elision.glyphs(&run).map(x_range).collect(),
-                elision.ellipsis_for_run(index).map(|(glyph, ..)| x_range(glyph)),
-            ),
-            None => (run.positioned_glyphs().map(x_range).collect(), None),
-        })
-        .collect()
+        |layout| {
+            let paragraph = &layout.paragraphs[0];
+            let line = paragraph.layout.lines().next().unwrap();
+            let elision = layout.line_elision(&line, paragraph.layout.is_rtl(), force_elision);
+            let x_range = |glyph: parley::layout::Glyph| (glyph.x, glyph.x + glyph.advance);
+            line.items()
+                .filter_map(|item| match item {
+                    parley::PositionedLayoutItem::GlyphRun(run) => Some(run),
+                    _ => None,
+                })
+                .enumerate()
+                .map(|(index, run)| match &elision {
+                    Some(elision) => (
+                        elision.glyphs(&run).map(x_range).collect(),
+                        elision.ellipsis_for_run(index).map(|(glyph, ..)| x_range(glyph)),
+                    ),
+                    None => (run.positioned_glyphs().map(x_range).collect(), None),
+                })
+                .collect()
+        },
+    )
 }
 
 /// Asserts that the line of `runs` has one ellipsis, within `width`, and no kept glyph under it.
@@ -379,7 +408,7 @@ fn assert_one_ellipsis_in_box(runs: &[(Vec<XRange>, Option<XRange>)], width: f32
 
 #[test]
 fn test_elide_left_to_right_line() {
-    let runs = elided_line(&mut test_font_context(), &"abc ".repeat(20), 100., false);
+    let runs = elided_line(&RefCell::new(test_font_context()), &"abc ".repeat(20), 100., false);
     let (glyphs, ellipsis) = &runs[0];
     let (ellipsis_start, ellipsis_end) = ellipsis.expect("the line overflows");
     assert!(ellipsis_end <= 100.);
@@ -393,11 +422,11 @@ fn test_elide_right_to_left_line() {
     // The right-to-left mark makes a paragraph of Latin text right-to-left, like a file name that
     // starts with Arabic and ends in ".docx". The test font has no Hebrew, so those glyphs are
     // missing-glyph boxes, which still have an advance.
-    let font_ctx = &mut test_font_context();
+    let font_ctx = RefCell::new(test_font_context());
     for text in
         ["\u{5d0}\u{5d1}\u{5d2} ".repeat(20), alloc::format!("\u{200f}{}", "abc ".repeat(20))]
     {
-        let runs = elided_line(font_ctx, &text, 100., false);
+        let runs = elided_line(&font_ctx, &text, 100., false);
         let ellipses: Vec<_> = runs.iter().filter_map(|(_, ellipsis)| *ellipsis).collect();
         assert_eq!(ellipses.len(), 1, "expected one ellipsis on the line of {text:?}");
         let (ellipsis_start, ellipsis_end) = ellipses[0];
@@ -426,7 +455,8 @@ fn test_elide_right_to_left_line() {
 #[test]
 fn test_elide_right_to_left_line_that_fits() {
     // parley hangs the trailing space past the left edge, which isn't an overflow.
-    let runs = elided_line(&mut test_font_context(), "\u{5d0}\u{5d1}\u{5d2} ", 100., false);
+    let runs =
+        elided_line(&RefCell::new(test_font_context()), "\u{5d0}\u{5d1}\u{5d2} ", 100., false);
     assert!(runs.iter().all(|(_, ellipsis)| ellipsis.is_none()));
     assert_eq!(runs.iter().map(|(glyphs, _)| glyphs.len()).sum::<usize>(), 4);
 }
@@ -438,18 +468,18 @@ fn test_elide_line_of_several_runs() {
     // paragraph. The line is cut once, wherever that falls, even when the overflowing run ends
     // closer to the box edge than the ellipsis is wide, which put the ellipsis partly outside the
     // box.
-    let font_ctx = &mut test_font_context();
+    let font_ctx = RefCell::new(test_font_context());
     for text in [
         "\u{200f}ALPHA\u{200f} BETA\u{200f} gamma delta\u{200f} EPSILON\u{200f} ZETA",
         "alpha beta \u{2067}GAMMA\u{200f} DELTA\u{2069} epsilon zeta",
     ] {
         assert!(
-            elided_line(font_ctx, text, 1000., false).len() > 1,
+            elided_line(&font_ctx, text, 1000., false).len() > 1,
             "{text:?} lays out as one run"
         );
         for width in [40., 70., 105.] {
             assert_one_ellipsis_in_box(
-                &elided_line(font_ctx, text, width, false),
+                &elided_line(&font_ctx, text, width, false),
                 width,
                 &alloc::format!("{text:?} at {width}px"),
             );
@@ -460,12 +490,12 @@ fn test_elide_line_of_several_runs() {
 #[test]
 fn test_elide_vertically_truncated_line_of_several_runs() {
     // A line that fits but whose lines below were dropped gets one ellipsis, not one per run.
-    let font_ctx = &mut test_font_context();
+    let font_ctx = RefCell::new(test_font_context());
     for (text, is_rtl) in [
         ("\u{200f}ONE\u{200f} TWO\u{200f} three four", true),
         ("one two \u{2067}THREE\u{200f} FOUR\u{2069}", false),
     ] {
-        let runs = elided_line(font_ctx, text, 200., true);
+        let runs = elided_line(&font_ctx, text, 200., true);
         assert!(runs.len() > 1, "{text:?} lays out as one run");
         assert_one_ellipsis_in_box(&runs, 200., &alloc::format!("{text:?}"));
         let (ellipsis_start, ellipsis_end) =
@@ -491,22 +521,24 @@ fn test_control_glyphs() {
         ("\u{5d0}\t\u{5d1}\u{5d2}", &[false, false, true, false]),
     ];
     for (text, expected) in cases {
-        let layout = layout_text(text);
-        let paragraph = &layout.paragraphs[0];
-        let line = paragraph.layout.lines().next().unwrap();
-        assert_eq!(paragraph.control_glyphs(&line), expected, "{text:?}");
+        with_layout(text, |layout| {
+            let paragraph = &layout.paragraphs[0];
+            let line = paragraph.layout.lines().next().unwrap();
+            assert_eq!(paragraph.control_glyphs(&line), expected, "{text:?}");
+        });
     }
 
-    let layout = layout_text("ab\tc\u{7}");
-    let paragraph = &layout.paragraphs[0];
-    let line = paragraph.layout.lines().next().unwrap();
-    let missing_glyphs = line
-        .items()
-        .filter_map(|item| match item {
-            parley::PositionedLayoutItem::GlyphRun(run) => Some(run),
-            _ => None,
-        })
-        .flat_map(|run| run.glyphs().map(|glyph| glyph.id == 0).collect::<Vec<_>>())
-        .collect::<Vec<_>>();
-    assert_eq!(missing_glyphs, paragraph.control_glyphs(&line));
+    with_layout("ab\tc\u{7}", |layout| {
+        let paragraph = &layout.paragraphs[0];
+        let line = paragraph.layout.lines().next().unwrap();
+        let missing_glyphs = line
+            .items()
+            .filter_map(|item| match item {
+                parley::PositionedLayoutItem::GlyphRun(run) => Some(run),
+                _ => None,
+            })
+            .flat_map(|run| run.glyphs().map(|glyph| glyph.id == 0).collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+        assert_eq!(missing_glyphs, paragraph.control_glyphs(&line));
+    });
 }

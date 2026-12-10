@@ -36,7 +36,7 @@ pub(super) struct LayoutWithoutLineBreaksBuilder {
     pub(super) text_wrap: TextWrap,
     stroke: Option<TextStrokeStyle>,
     pub(super) scale_factor: ScaleFactor,
-    pub(super) pixel_size: LogicalLength,
+    pixel_size: LogicalLength,
     /// When false, overlong words are not broken up. Only used to measure the
     /// min-content width (the longest word), never to lay text out for display.
     overflow_wrap_anywhere: bool,
@@ -341,7 +341,7 @@ pub(super) fn create_text_paragraphs(
 /// The builder the shaped paragraphs of `text` must be produced with. Measuring and drawing share
 /// cache entries, so they have to agree on every input baked into the shaping -- which is why this
 /// lives in one place rather than at each call site.
-pub(super) fn shaping_builder(
+fn shaping_builder(
     text: Pin<&dyn crate::item_rendering::RenderString>,
     item_rc: Option<&crate::item_tree::ItemRc>,
     text_wrap: TextWrap,
@@ -392,6 +392,14 @@ pub(super) fn wrap_builder_for_tests() -> LayoutWithoutLineBreaksBuilder {
     LayoutWithoutLineBreaksBuilder::new(None, None, TextWrap::WordWrap, None, ScaleFactor::new(1.0))
 }
 
+/// Shaped paragraphs of an item together with the shaping builder they were produced with
+/// and any retained line breaking.
+pub(super) struct ShapedParagraphs {
+    pub(super) builder: LayoutWithoutLineBreaksBuilder,
+    pub(super) paragraphs: Vec<TextParagraph>,
+    pub(super) line_breaking: Option<super::layout::RetainedLineBreaking>,
+}
+
 /// Shapes `text` the way both the drawing and the measuring paths need it, so that they can share
 /// one cache entry.
 ///
@@ -403,16 +411,17 @@ pub(super) fn shape_paragraphs(
     text_wrap: TextWrap,
     scale_factor: ScaleFactor,
     font_context: &RefCell<FontContext>,
-) -> Vec<TextParagraph> {
+) -> ShapedParagraphs {
     let builder = shaping_builder(text, item_rc, text_wrap, scale_factor);
     let plain_or_styled_text = text.text();
     let link_color = text.link_color();
-    create_text_paragraphs(
+    let paragraphs = create_text_paragraphs(
         &builder,
         &mut font_context.borrow_mut(),
         plain_or_styled_text,
         link_color,
-    )
+    );
+    ShapedParagraphs { builder, paragraphs, line_breaking: None }
 }
 
 pub(super) struct TextParagraph {

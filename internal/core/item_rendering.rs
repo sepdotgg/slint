@@ -206,39 +206,47 @@ impl<T> ItemCache<T> {
         let component = &(**item_rc.item_tree()) as *const _;
         let index = item_rc.index();
 
-        {
-            let mut borrowed = self.map.borrow_mut();
-            match borrowed.entry(component).or_default().entry(index) {
-                std::collections::hash_map::Entry::Occupied(mut entry) => {
-                    let entry = entry.get_mut();
-                    let stale = is_stale(&entry.data);
-                    let mut tracker = entry.dependency_tracker.take();
-                    drop(borrowed);
-                    let pinned_tracker =
-                        tracker.get_or_insert_with(|| Box::pin(Default::default())).as_ref();
-                    let maybe_new_data = if stale {
-                        Some(pinned_tracker.evaluate(update_fn))
-                    } else {
-                        pinned_tracker.evaluate_if_dirty(update_fn)
-                    };
-                    let mut borrowed = self.map.borrow_mut();
-                    let e = borrowed.get_mut(&component).unwrap().get_mut(&index).unwrap();
-                    e.dependency_tracker = tracker;
-                    if let Some(new_data) = maybe_new_data {
-                        e.data = new_data;
-                    }
+        let mut borrowed = self.map.borrow_mut();
+        match borrowed.entry(component).or_default().entry(index) {
+            std::collections::hash_map::Entry::Occupied(entry) => {
+                let stale = is_stale(&entry.get().data);
+                let dirty =
+                    stale || entry.get().dependency_tracker.as_ref().is_none_or(|t| t.is_dirty());
+                if !dirty {
+                    entry
+                        .get()
+                        .dependency_tracker
+                        .as_ref()
+                        .unwrap()
+                        .as_ref()
+                        .register_as_dependency_to_current_binding();
+                    return std::cell::RefMut::map(borrowed, |map| {
+                        &mut map.get_mut(&component).unwrap().get_mut(&index).unwrap().data
+                    });
                 }
-                std::collections::hash_map::Entry::Vacant(_) => {
-                    drop(borrowed);
-                    let new_entry = crate::graphics::CachedGraphicsData::new(update_fn);
-                    self.map.borrow_mut().get_mut(&component).unwrap().insert(index, new_entry);
-                }
+                let mut tracker = entry.into_mut().dependency_tracker.take();
+                drop(borrowed);
+                let pinned_tracker =
+                    tracker.get_or_insert_with(|| Box::pin(Default::default())).as_ref();
+                let new_data = pinned_tracker.evaluate(update_fn);
+                let mut borrowed = self.map.borrow_mut();
+                let e = borrowed.get_mut(&component).unwrap().get_mut(&index).unwrap();
+                e.dependency_tracker = tracker;
+                e.data = new_data;
+                std::cell::RefMut::map(borrowed, |map| {
+                    &mut map.get_mut(&component).unwrap().get_mut(&index).unwrap().data
+                })
+            }
+            std::collections::hash_map::Entry::Vacant(_) => {
+                drop(borrowed);
+                let new_entry = crate::graphics::CachedGraphicsData::new(update_fn);
+                let mut borrowed = self.map.borrow_mut();
+                borrowed.get_mut(&component).unwrap().insert(index, new_entry);
+                std::cell::RefMut::map(borrowed, |map| {
+                    &mut map.get_mut(&component).unwrap().get_mut(&index).unwrap().data
+                })
             }
         }
-
-        std::cell::RefMut::map(self.map.borrow_mut(), |map| {
-            &mut map.get_mut(&component).unwrap().get_mut(&index).unwrap().data
-        })
     }
 }
 
