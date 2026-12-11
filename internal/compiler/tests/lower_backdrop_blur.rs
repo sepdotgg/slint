@@ -135,6 +135,33 @@ export component TestCase inherits Window {
     assert_eq!(child_types(&parent), ["BackdropBlur", "Rectangle"]);
 }
 
+#[test]
+fn backdrop_saturate_is_set_on_the_backdrop_blur_element() {
+    for (saturate, expected) in [("", 1.), ("backdrop-saturate: 1.8;", 1.8)] {
+        let root = compile(&format!(
+            r#"
+export component TestCase inherits Window {{
+    Rectangle {{
+        background: #fff4;
+        backdrop-blur: 8px;
+        {saturate}
+    }}
+}}
+"#
+        ));
+
+        let parent = find_parent_of(&root, "BackdropBlur");
+        let blur = parent.borrow().children[0].clone();
+        let blur_ref = blur.borrow();
+        let binding = blur_ref.binding("saturate").expect("saturate binding missing");
+        assert!(
+            matches!(binding.expression.ignore_debug_hooks(), Expression::NumberLiteral(v, _) if *v == expected),
+            "{:?}",
+            binding.expression
+        );
+    }
+}
+
 fn opacity_wraps_backdrop_blur(root: &ElementRc) -> bool {
     wraps_backdrop_blur(root, "Opacity")
 }

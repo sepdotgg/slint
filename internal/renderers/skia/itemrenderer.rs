@@ -952,9 +952,23 @@ impl ItemRenderer for SkiaItemRenderer<'_> {
         }
         let bounds = to_skia_rect(&PhysicalRect::from_size(size * self.scale_factor));
         // Skia reads the backdrop around the bounds too, see `BackdropBlur::bounding_rect`.
-        let Some(filter) = skia_safe::image_filters::blur((sigma, sigma), None, None, None) else {
+        let Some(mut filter) = skia_safe::image_filters::blur((sigma, sigma), None, None, None)
+        else {
             return;
         };
+        let saturate = backdrop_blur.saturate();
+        if saturate != 1. {
+            let mut color_matrix = skia_safe::ColorMatrix::default();
+            color_matrix.set_saturation(saturate);
+            let Some(saturated) = skia_safe::image_filters::color_filter(
+                skia_safe::color_filters::matrix(&color_matrix, None),
+                filter,
+                None,
+            ) else {
+                return;
+            };
+            filter = saturated;
+        }
         self.canvas.save();
         self.combine_clip(LogicalRect::from_size(size), backdrop_blur.logical_border_radius());
         let paint = Self::backdrop_layer_paint(self.current_state.alpha);

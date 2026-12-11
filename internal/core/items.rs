@@ -1929,6 +1929,7 @@ declare_item_vtable! {
 #[pin]
 pub struct BackdropBlur {
     pub blur: Property<LogicalLength>,
+    pub saturate: Property<f32>,
     pub border_top_left_radius: Property<LogicalLength>,
     pub border_top_right_radius: Property<LogicalLength>,
     pub border_bottom_left_radius: Property<LogicalLength>,

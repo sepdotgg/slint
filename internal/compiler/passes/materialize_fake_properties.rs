@@ -204,6 +204,7 @@ pub fn initialize(elem: &ElementRc, name: &str) -> Option<Expression> {
         "preferred-height" => layout_constraint_prop(elem, "preferred", Orientation::Vertical),
         "preferred-width" => layout_constraint_prop(elem, "preferred", Orientation::Horizontal),
         "opacity" => Expression::NumberLiteral(1., Unit::None),
+        "backdrop-saturate" => Expression::NumberLiteral(1., Unit::None),
         "visible" => Expression::BoolLiteral(true),
         "rowspan" => Expression::NumberLiteral(1., Unit::None),
         "colspan" => Expression::NumberLiteral(1., Unit::None),

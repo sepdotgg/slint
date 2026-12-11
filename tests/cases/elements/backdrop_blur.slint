@@ -7,6 +7,7 @@ component Glass inherits Rectangle {
     background: #ffffff40;
     border-radius: 8px;
     backdrop-blur: 6px;
+    backdrop-saturate: 1.5;
     opacity: 0.8;
 }
 
@@ -22,6 +23,7 @@ export component TestCase inherits Window {
         for i in 2: Rectangle {
             background: #ffffff40;
             backdrop-blur: root.blur;
+            backdrop-saturate: 0.5;
             drop-shadow-blur: 4px;
             drop-shadow-color: black;
         }
@@ -36,6 +38,10 @@ export component TestCase inherits Window {
     public function blur-cached() {
         cached.backdrop-blur = 8px;
     }
+    out property <float> cached-saturate: cached.backdrop-saturate;
+    public function saturate-cached() {
+        cached.backdrop-saturate = 0.5;
+    }
 
     out property <bool> test: abs(glass.height - (200px - 40px) / 3) < 0.01px && glass.width == 180px;
 }
@@ -48,6 +54,9 @@ instance.set_blur(0.);
 assert!(instance.get_test());
 instance.invoke_blur_cached();
 assert_eq!(instance.get_cached_blur(), 8.);
+assert_eq!(instance.get_cached_saturate(), 1.);
+instance.invoke_saturate_cached();
+assert_eq!(instance.get_cached_saturate(), 0.5);
 ```
 
 ```cpp
@@ -58,6 +67,9 @@ instance.set_blur(0.);
 assert(instance.get_test());
 instance.invoke_blur_cached();
 assert_eq(instance.get_cached_blur(), 8.);
+assert_eq(instance.get_cached_saturate(), 1.);
+instance.invoke_saturate_cached();
+assert_eq(instance.get_cached_saturate(), 0.5);
 ```
 
 ```js
@@ -67,5 +79,8 @@ instance.blur = 0;
 assert(instance.test);
 instance.blur_cached();
 assert.equal(instance.cached_blur, 8);
+assert.equal(instance.cached_saturate, 1);
+instance.saturate_cached();
+assert.equal(instance.cached_saturate, 0.5);
 ```
 */

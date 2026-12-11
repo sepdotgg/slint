@@ -1023,6 +1023,7 @@ fn component_requires_inlining(component: &Rc<Component>) -> bool {
         if prop.starts_with("drop-shadow-")
             || prop.starts_with("inner-shadow-")
             || prop == "backdrop-blur"
+            || prop == "backdrop-saturate"
             || prop == "opacity"
             || prop == "cache-rendering-hint"
             || prop == "visible"

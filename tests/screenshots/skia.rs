@@ -421,6 +421,42 @@ fn snapshot_has_straight_alpha() {
 }
 
 #[test]
+fn backdrop_saturate_desaturates_the_backdrop() {
+    init_skia();
+
+    let compiler = slint_interpreter::Compiler::default();
+    let source = r#"
+        export component App inherits Window {
+            width: 16px;
+            height: 8px;
+            background: #ff0000;
+            Rectangle {
+                width: 8px;
+                x: 0px;
+                backdrop-blur: 1px;
+                backdrop-saturate: 0;
+            }
+            Rectangle {
+                width: 8px;
+                x: 8px;
+                backdrop-blur: 1px;
+            }
+        }
+    "#;
+    let result = poll_once(compiler.build_from_source(source.into(), Default::default())).unwrap();
+    assert!(!result.has_errors(), "{:?}", result.diagnostics().collect::<Vec<_>>());
+    let component = result.components().last().unwrap().create().unwrap();
+    component.show().unwrap();
+
+    let snapshot = component.window().take_snapshot().unwrap();
+    let pixel_at = |x: usize| snapshot.as_slice()[4 * 16 + x];
+    let gray = pixel_at(4);
+    assert!(gray.r.abs_diff(gray.g) <= 2 && gray.g.abs_diff(gray.b) <= 2, "{gray:?}");
+    let red = pixel_at(12);
+    assert_eq!([red.r, red.g, red.b], [255, 0, 0]);
+}
+
+#[test]
 fn rendering_notifier_removes_elements() {
     use i_slint_core::api::SetRenderingNotifierError;
     use i_slint_core::model::VecModel;

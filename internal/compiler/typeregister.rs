@@ -332,7 +332,7 @@ pub const RESERVED_INNER_SHADOW_PROPERTIES: &[(&str, Type)] = &[
 ];
 
 pub const RESERVED_BACKDROP_BLUR_PROPERTIES: &[(&str, Type)] =
-    &[("backdrop-blur", Type::LogicalLength)];
+    &[("backdrop-blur", Type::LogicalLength), ("backdrop-saturate", Type::Float32)];
 
 pub const RESERVED_TRANSFORM_PROPERTIES: &[(&str, Type)] = &[
     ("transform-rotation", Type::Angle),

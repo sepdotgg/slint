@@ -759,6 +759,11 @@ fn build(l: &mut Loader) {
         //! ### backdrop-blur
         //! <SlintProperty propName="backdrop-blur" typeName="length"/>
         //! The standard deviation of the Gaussian blur applied to the backdrop. Zero or negative values disable the blur.
+        //!
+        //! ### backdrop-saturate
+        //! <SlintProperty propName="backdrop-saturate" typeName="float" defaultValue="1"/>
+        //! The saturation of the blurred backdrop is multiplied by this value: 1 leaves it unchanged and 0 turns it into grayscale.
+        //! Only has an effect together with `backdrop-blur`, and only with the Skia renderer.
     } }
 
     element! {
@@ -2405,6 +2410,7 @@ fn build(l: &mut Loader) {
 
     item! { BackdropBlur: Empty {
         in property <length> blur;
+        in property <float> saturate: 1;
         in property <length> border-top-left-radius;
         in property <length> border-top-right-radius;
         in property <length> border-bottom-left-radius;

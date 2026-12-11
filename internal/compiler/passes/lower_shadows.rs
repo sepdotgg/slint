@@ -1,7 +1,7 @@
 // Copyright © SixtyFPS GmbH <info@slint.dev>
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
 
-//! Pass that lowers synthetic `drop-shadow-*`, `inner-shadow-*`, and `backdrop-blur` properties
+//! Pass that lowers synthetic `drop-shadow-*`, `inner-shadow-*`, and `backdrop-*` properties
 //! to `BoxShadow` and `BackdropBlur` elements.
 // At the moment only shadows on `Rectangle` elements are supported.
 
@@ -203,6 +203,7 @@ fn inject_shadow_element_in_repeated_element(
 
 fn create_backdrop_blur_element(
     binding: BindingExpression,
+    saturate: Option<BindingExpression>,
     sibling_element: &ElementRc,
     type_register: &TypeRegister,
     diag: &mut BuildDiagnostics,
@@ -223,6 +224,11 @@ fn create_backdrop_blur_element(
         ..Default::default()
     };
     element.set_binding(SmolStr::new_static("blur"), binding);
+    if let Some(saturate) = saturate {
+        element.set_binding(SmolStr::new_static("saturate"), saturate);
+    }
+    // Sets the default of `saturate` when it has no binding.
+    crate::object_tree::apply_default_type_properties(&mut element);
     bind_border_radius(&mut element, sibling_element);
     Some(element)
 }
@@ -240,30 +246,26 @@ fn injected_for(injected: &ElementRc) -> Option<ElementRc> {
     Some(element)
 }
 
-fn is_backdrop_blur_assigned(element: &ElementRc) -> bool {
-    element
-        .borrow()
-        .property_analysis
-        .borrow()
-        .get("backdrop-blur")
-        .is_some_and(|a| a.is_set || a.is_linked)
+fn is_backdrop_property_assigned(element: &ElementRc, name: &str) -> bool {
+    element.borrow().property_analysis.borrow().get(name).is_some_and(|a| a.is_set || a.is_linked)
 }
 
 fn has_backdrop_blur(element: &ElementRc) -> bool {
-    element.borrow().binding("backdrop-blur").is_some() || is_backdrop_blur_assigned(element)
+    element.borrow().binding("backdrop-blur").is_some()
+        || is_backdrop_property_assigned(element, "backdrop-blur")
 }
 
-fn take_backdrop_blur_binding(element: &ElementRc) -> Option<BindingExpression> {
-    if is_backdrop_blur_assigned(element) {
+fn take_backdrop_binding(element: &ElementRc, name: &'static str) -> Option<BindingExpression> {
+    if is_backdrop_property_assigned(element, name) {
         let mut binding = BindingExpression::new_two_way(
-            NamedReference::new(element, SmolStr::new_static("backdrop-blur")).into(),
+            NamedReference::new(element, SmolStr::new_static(name)).into(),
         );
         binding.span = Some(element.borrow().to_source_location());
         return Some(binding);
     }
     let mut element = element.borrow_mut();
-    let binding = element.take_binding("backdrop-blur")?;
-    element.property_declarations.remove("backdrop-blur");
+    let binding = element.take_binding(name)?;
+    element.property_declarations.remove(name);
     Some(binding)
 }
 
@@ -306,7 +308,8 @@ pub fn lower_shadow_properties(
             );
         }
     }
-    if let Some(binding) = take_backdrop_blur_binding(&component.root_element) {
+    take_backdrop_binding(&component.root_element, "backdrop-saturate");
+    if let Some(binding) = take_backdrop_binding(&component.root_element, "backdrop-blur") {
         diag.push_warning(
             "'backdrop-blur' has no effect on the root element; set it on a child 'Rectangle'"
                 .into(),
@@ -337,8 +340,9 @@ pub fn lower_shadow_properties(
                 let rect = &component.root_element;
                 let drop = take_shadow_property_bindings(rect, ShadowKind::Drop);
                 let inner = take_shadow_property_bindings(rect, ShadowKind::Inner);
-                let blur = take_backdrop_blur_binding(rect).and_then(|binding| {
-                    create_backdrop_blur_element(binding, rect, type_register, diag)
+                let saturate = take_backdrop_binding(rect, "backdrop-saturate");
+                let blur = take_backdrop_binding(rect, "backdrop-blur").and_then(|binding| {
+                    create_backdrop_blur_element(binding, saturate, rect, type_register, diag)
                 });
                 (drop, inner, blur)
             };
@@ -408,9 +412,10 @@ pub fn lower_shadow_properties(
             let drop_shadow_properties = take_shadow_property_bindings(&child, ShadowKind::Drop);
             let inner_shadow_properties = take_shadow_property_bindings(&child, ShadowKind::Inner);
 
-            if let Some(binding) = take_backdrop_blur_binding(&child)
+            let saturate = take_backdrop_binding(&child, "backdrop-saturate");
+            if let Some(binding) = take_backdrop_binding(&child, "backdrop-blur")
                 && let Some(blur_elem) =
-                    create_backdrop_blur_element(binding, &child, type_register, diag)
+                    create_backdrop_blur_element(binding, saturate, &child, type_register, diag)
             {
                 push_beneath(elem, &child, blur_elem);
             }
