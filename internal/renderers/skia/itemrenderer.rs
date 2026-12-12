@@ -505,12 +505,23 @@ impl<'a> SkiaItemRenderer<'a> {
                 skia_image.height() * fit.clip_rect.size.height / source_size.height as i32,
             );
 
-            let filter_mode: skia_safe::sampling_options::SamplingOptions =
-                match item.rendering() {
-                    ImageRendering::Pixelated => skia_safe::sampling_options::FilterMode::Nearest,
-                    ImageRendering::Smooth | _ => skia_safe::sampling_options::FilterMode::Linear,
+            // Chromium draws a minified image from the nearest larger mip level:
+            // https://github.com/chromium/chromium/blob/e9097e2cf16ffbcf06cf769760c57202e1af23a3/cc/tiles/mipmap_util.cc#L36-L68
+            // Mip texels bleed across a source clip's edge.
+            let mipmap = if src == skia_image.bounds() {
+                skia_safe::sampling_options::MipmapMode::Nearest
+            } else {
+                skia_safe::sampling_options::MipmapMode::None
+            };
+            let filter_mode = match item.rendering() {
+                ImageRendering::Pixelated => {
+                    skia_safe::sampling_options::FilterMode::Nearest.into()
                 }
-                .into();
+                ImageRendering::Smooth | _ => skia_safe::SamplingOptions::new(
+                    skia_safe::sampling_options::FilterMode::Linear,
+                    mipmap,
+                ),
+            };
 
             if let Some(tiled_offset) = fit.tiled {
                 let matrix = Matrix::translate(((fit.offset.x as i32), (fit.offset.y as i32)))

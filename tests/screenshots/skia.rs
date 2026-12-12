@@ -421,6 +421,87 @@ fn snapshot_has_straight_alpha() {
 }
 
 #[test]
+fn smooth_image_averages_when_drawn_smaller() {
+    use i_slint_core::graphics::{Rgb8Pixel, SharedPixelBuffer};
+    init_skia();
+
+    let compiler = slint_interpreter::Compiler::default();
+    let source = r#"
+        export component App inherits Window {
+            width: 8px;
+            height: 8px;
+            background: black;
+            in property <image> source;
+            Image {
+                width: 8px;
+                height: 8px;
+                source: root.source;
+            }
+        }
+    "#;
+    let result = poll_once(compiler.build_from_source(source.into(), Default::default())).unwrap();
+    assert!(!result.has_errors(), "{:?}", result.diagnostics().collect::<Vec<_>>());
+    let component = result.components().last().unwrap().create().unwrap();
+    let mut lines = SharedPixelBuffer::<Rgb8Pixel>::new(32, 32);
+    for (i, pixel) in lines.make_mut_slice().iter_mut().enumerate() {
+        let v = if i % 4 == 0 { 255 } else { 0 };
+        *pixel = Rgb8Pixel::new(v, v, v);
+    }
+    component
+        .set_property(
+            "source",
+            slint_interpreter::Value::Image(slint_interpreter::Image::from_rgb8(lines)),
+        )
+        .unwrap();
+    component.show().unwrap();
+
+    let snapshot = component.window().take_snapshot().unwrap();
+    let pixel = snapshot.as_slice()[4 * 8 + 4];
+    assert!((48..=80).contains(&pixel.r), "{pixel:?}");
+}
+
+#[test]
+fn smooth_image_drawn_smaller_stays_inside_its_source_clip() {
+    use i_slint_core::graphics::{Rgb8Pixel, SharedPixelBuffer};
+    init_skia();
+
+    let compiler = slint_interpreter::Compiler::default();
+    let source = r#"
+        export component App inherits Window {
+            width: 8px;
+            height: 16px;
+            in property <image> source;
+            Image {
+                width: 8px;
+                height: 16px;
+                source: root.source;
+                source-clip-x: 15;
+                source-clip-width: 16;
+            }
+        }
+    "#;
+    let result = poll_once(compiler.build_from_source(source.into(), Default::default())).unwrap();
+    assert!(!result.has_errors(), "{:?}", result.diagnostics().collect::<Vec<_>>());
+    let component = result.components().last().unwrap().create().unwrap();
+    let mut halves = SharedPixelBuffer::<Rgb8Pixel>::new(32, 32);
+    for (i, pixel) in halves.make_mut_slice().iter_mut().enumerate() {
+        *pixel =
+            if i % 32 < 15 { Rgb8Pixel::new(255, 0, 0) } else { Rgb8Pixel::new(255, 255, 255) };
+    }
+    component
+        .set_property(
+            "source",
+            slint_interpreter::Value::Image(slint_interpreter::Image::from_rgb8(halves)),
+        )
+        .unwrap();
+    component.show().unwrap();
+
+    let snapshot = component.window().take_snapshot().unwrap();
+    let pixel = snapshot.as_slice()[8 * 8];
+    assert!(pixel.g >= 250 && pixel.b >= 250, "{pixel:?}");
+}
+
+#[test]
 fn backdrop_saturate_desaturates_the_backdrop() {
     init_skia();
 
